@@ -1,0 +1,2 @@
+Adafruit NeoPixel
+LiquidCrystal I2C
