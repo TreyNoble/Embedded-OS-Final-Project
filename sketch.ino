@@ -6,6 +6,7 @@
 #include <atomic>
 #include <initializer_list>
 #include <math.h>
+#include <string.h>
 #include <esp_timer.h>
 
 // ==========================================
@@ -744,22 +745,58 @@ uint32_t temperatureColor(float t) {
 }
 
 // ==========================================
-// LCD DISPLAY UTILITIES
+// OPTIMIZED LCD DISPLAY UTILITIES
 // ==========================================
+
+// Cache the desired and actual LCD contents.
+char lcdTarget[4][21] = {};
+char lcdShown[4][21] = {};
 
 void lcdLine(int row, const char *text) {
 
-  char padded[21];
-
   snprintf(
-    padded,
-    sizeof(padded),
+    lcdTarget[row],
+    sizeof(lcdTarget[row]),
     "%-20.20s",
     text
   );
+}
 
-  lcd.setCursor(0, row);
-  lcd.print(padded);
+// Write only changed characters in contiguous runs.
+// Limit each display iteration to eight characters.
+void flushLCD() {
+
+  uint8_t remaining = 8;
+
+  for (int row = 0; row < 4 && remaining; ++row) {
+
+    int col = 0;
+
+    while (col < 20 && remaining) {
+
+      if (lcdShown[row][col] == lcdTarget[row][col]) {
+
+        ++col;
+        continue;
+      }
+
+      lcd.setCursor(col, row);
+
+      while (
+        col < 20 &&
+        remaining &&
+        lcdShown[row][col] != lcdTarget[row][col]
+      ) {
+
+        lcd.write((uint8_t)lcdTarget[row][col]);
+
+        lcdShown[row][col] = lcdTarget[row][col];
+
+        ++col;
+        --remaining;
+      }
+    }
+  }
 }
 
 void updateLCD(const State &s) {
@@ -827,7 +864,8 @@ void updateLCD(const State &s) {
 // DISPLAY TASK
 // Priority: 2
 // Period: 100 ms
-// LCD refresh: 500 ms
+// LCD target refresh: 500 ms
+// Incremental LCD writes every 100 ms
 // ==========================================
 
 void DisplayTask(void *) {
@@ -890,13 +928,16 @@ void DisplayTask(void *) {
 
     pixels.show();
 
-    // Update LCD less frequently.
+    // Update the desired LCD contents.
     if (millis() - lastLCD >= 500) {
 
       updateLCD(s);
 
       lastLCD = millis();
     }
+
+    // Send a bounded batch of changed LCD characters.
+    flushLCD();
 
     // Optional artificial workload.
     // Used to demonstrate RTOS preemption.
@@ -1032,24 +1073,40 @@ void printEvent(const Event &e) {
 }
 
 // ==========================================
-// LOGGING TASK
+// OPTIMIZED LOGGING TASK
 // Priority: 1 (lowest)
 // Period: 100 ms
-// Telemetry report: 1000 ms
+// Telemetry report: 5000 ms
+// Reports distributed across task iterations
 // ==========================================
 
 void LoggingTask(void *) {
 
   TickType_t release = xTaskGetTickCount();
 
-  uint32_t lastReport = millis() - 1000;
+  uint32_t lastReport = millis() - 5000;
+
+  int reportLine = -1;
+
+  State reportState{};
+  Stats copy[TASK_COUNT]{};
+
+  uint32_t n = 0;
+  uint32_t last = 0;
+  uint32_t maxv = 0;
+  uint32_t miss = 0;
+  uint32_t lost = 0;
 
   for (;;) {
 
     uint32_t start = nowUs();
 
     // Serial command 's' toggles stress testing.
-    while (Serial.available()) {
+    for (
+      int i = 0;
+      i < 8 && Serial.available();
+      ++i
+    ) {
 
       char c = Serial.read();
 
@@ -1064,70 +1121,75 @@ void LoggingTask(void *) {
       }
     }
 
-    // Process queued system events.
+    // Handle at most one event or report line per job.
     Event e;
 
-    for (
-      int i = 0;
-      i < 16 &&
-      xQueueReceive(eventQueue, &e, 0) == pdPASS;
-      ++i
-    ) {
+    if (xQueueReceive(eventQueue, &e, 0) == pdPASS) {
 
       printEvent(e);
-    }
 
-    // Periodic telemetry and timing report.
-    if (millis() - lastReport >= 1000) {
+    } else {
 
-      lastReport = millis();
+      // Capture a new telemetry report every 5 seconds.
+      if (
+        reportLine < 0 &&
+        millis() - lastReport >= 5000
+      ) {
 
-      State s = snapshot();
+        lastReport = millis();
 
-      Serial.printf(
-        "[STATE] Rods %.0f%% | "
-        "Power %.0f%% | "
-        "Demand %.0f%% | "
-        "Flow %.0f%% | "
-        "Avg %.1f | "
-        "Peak %.1f | "
-        "SCRAM %d\n",
+        reportState = snapshot();
 
-        s.rods,
-        s.power,
-        s.demand,
-        s.flow,
-        s.avg,
-        s.peak,
-        s.scram
-      );
+        portENTER_CRITICAL(&statsLock);
 
-      Stats copy[TASK_COUNT];
+        for (int i = 0; i < TASK_COUNT; ++i) {
 
-      uint32_t n;
-      uint32_t last;
-      uint32_t maxv;
-      uint32_t miss;
-      uint32_t lost;
+          copy[i] = stats[i];
+        }
 
-      // Safely copy performance statistics.
-      portENTER_CRITICAL(&statsLock);
+        n = scramCount;
+        last = scramLast;
+        maxv = scramMax;
+        miss = scramMiss;
+        lost = dropped;
 
-      for (int i = 0; i < TASK_COUNT; ++i) {
+        portEXIT_CRITICAL(&statsLock);
 
-        copy[i] = stats[i];
+        reportLine = 0;
       }
 
-      n = scramCount;
-      last = scramLast;
-      maxv = scramMax;
-      miss = scramMiss;
-      lost = dropped;
+      // Print telemetry.
+      if (reportLine == 0) {
 
-      portEXIT_CRITICAL(&statsLock);
+        const State &s = reportState;
 
-      // Print per-task statistics.
-      for (int i = 0; i < TASK_COUNT; ++i) {
+        Serial.printf(
+          "[STATE] Rods %.0f%% | "
+          "Power %.0f%% | "
+          "Demand %.0f%% | "
+          "Flow %.0f%% | "
+          "Avg %.1f | "
+          "Peak %.1f | "
+          "SCRAM %d\n",
+
+          s.rods,
+          s.power,
+          s.demand,
+          s.flow,
+          s.avg,
+          s.peak,
+          s.scram
+        );
+
+        ++reportLine;
+
+      // Print one task statistic per iteration.
+      } else if (
+        reportLine > 0 &&
+        reportLine <= TASK_COUNT
+      ) {
+
+        int i = reportLine - 1;
 
         Serial.printf(
           "[RTOS] %s "
@@ -1143,22 +1205,28 @@ void LoggingTask(void *) {
           (unsigned long)copy[i].maximum,
           (unsigned long)copy[i].misses
         );
+
+        ++reportLine;
+
+      // Print SCRAM statistics and finish the report.
+      } else if (reportLine == TASK_COUNT + 1) {
+
+        Serial.printf(
+          "[SCRAM] samples=%lu "
+          "last=%lu us "
+          "max=%lu us "
+          ">20ms=%lu | "
+          "dropped events=%lu\n",
+
+          (unsigned long)n,
+          (unsigned long)last,
+          (unsigned long)maxv,
+          (unsigned long)miss,
+          (unsigned long)lost
+        );
+
+        reportLine = -1;
       }
-
-      // Print SCRAM timing measurements.
-      Serial.printf(
-        "[SCRAM] samples=%lu "
-        "last=%lu us "
-        "max=%lu us "
-        ">20ms=%lu | "
-        "dropped events=%lu\n",
-
-        (unsigned long)n,
-        (unsigned long)last,
-        (unsigned long)maxv,
-        (unsigned long)miss,
-        (unsigned long)lost
-      );
     }
 
     periodicRecord(
@@ -1242,11 +1310,28 @@ void setup() {
 
   // Initialize I2C LCD.
   Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(400000);
 
   lcd.init();
+
+  // Reapply the I2C clock after LCD initialization.
+  Wire.setClock(400000);
+
   lcd.backlight();
 
-  lcdLine(0, "INITIALIZING...");
+  // Initialize LCD before periodic tasks start.
+  lcd.clear();
+
+  for (int row = 0; row < 4; ++row) {
+
+    lcdLine(row, "");
+
+    memcpy(
+      lcdShown[row],
+      lcdTarget[row],
+      21
+    );
+  }
 
   // Initialize simulated reactor state.
   state.scram = true;
@@ -1283,7 +1368,7 @@ void setup() {
     failStartup();
   }
 
-  // Populate the input queue before tasks start.
+  // Populate input queue before tasks start.
   Input initial = readInputs();
 
   xQueueOverwrite(inputQueue, &initial);
