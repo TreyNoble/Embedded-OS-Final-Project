@@ -1,10 +1,14 @@
-
 # Nuclear Reactor Control Room Simulator
 
 **Author:** Joseph Noble  
 **University:** Florida Polytechnic University  
 **Course:** Embedded Operating Systems  
 **Date:** December 2026
+
+## Project Deliverables
+
+- [Video Demonstration (YouTube)](https://youtu.be/L1jWitdNFyM)
+- [Final Project Report (PDF)](Embedded_OS_Final_Project_Report.pdf)
 
 ## Project Overview
 
@@ -148,9 +152,10 @@ Entering `s` into the serial monitor toggles an artificial computational workloa
 | `sketch.ino` | Complete Arduino C++ and FreeRTOS implementation |
 | `diagram.json` | Wokwi hardware configuration and wiring |
 | `libraries.txt` | Required Arduino libraries |
+| `Embedded_OS_Final_Project_Report.pdf` | Final project report |
 | `README.md` | Project documentation |
 
-The final project report and demonstration video are also included as project deliverables.
+The demonstration video is available through the link in the Project Deliverables section above.
 
 ## Results
 
@@ -175,4 +180,4 @@ This project is intended solely as an educational demonstration of embedded oper
 
 ## Acknowledgements
 
-This project was completed as part of the Embedded Operating Systems course at Florida Polytechnic University. OpenAI ChatGPT was used to assist with software development, debugging, and documentation.
+This project was completed as part of the Embedded Operating Systems course at Florida Polytechnic University. 
